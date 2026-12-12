@@ -701,9 +701,11 @@ suite_base() {  # the tarball, dereference, zip and packs checks (the head of th
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
 }
 suite_vantage() {
-  local vantage
+  local vantage out
+  # Mutant workers copy the control fixtures. Start with an empty output directory.
+  out=$(mktemp -d "$T/vantage.XXXXXX") || { echo "FAIL cannot create a vantage fixture directory"; return; }
   vantage=$(
-    BOX_REGION=ewr BOX_PLAN=vhf-8c-32gb TIER=b kat="fixture" O=$T bash -c '
+    BOX_REGION=ewr BOX_PLAN=vhf-8c-32gb TIER=b kat="fixture" O=$out bash -c '
       set -u
       eval "$(sed -n "/^echo \"vantage:/p" "$1")"
       cat "$O/conditions.txt"
