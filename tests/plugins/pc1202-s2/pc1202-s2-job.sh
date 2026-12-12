@@ -382,7 +382,13 @@ forbidden_ok() {
 check_bindings() {  # after every good deploy: the bindings of this tier's site, no forbidden type, HTTP_ALLOW_HOSTS absent or the default, no MAIL_FROM; each absence read from a reply shown to be real
   local s=$SITE hdef B   # NOT `local ... B=...$s`: the $s of the same local line is expanded before s is set (s2f-b STOP, rc 1, "s: unbound variable", 2026-12-04)
   B=$RT/bindings-api-$s.json
-  ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$s" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
+  local binding_site=$s hd
+  if [ "$TIER" = a ]; then
+    hd=$(tf_out "$s" hyperdrive_id 2>/dev/null) || hd=""
+    [[ $hd =~ ^[0-9a-f]{32}$ ]] || { log "CHECK: cannot read the Hyperdrive ID recorded for $s: STOP"; exit 34; }
+    binding_site="$s=$hd"
+  fi
+  ( NAMESPACE=wp-wfp KV_ID=$KV_ID python3 -I deploy/wfp/bindings.py "$binding_site" ) > "$O/bindings-$s.json" 2> "$O/bindings-$s.err" || { log "bindings check FAILED ($s)"; exit 34; }
   forbidden_ok "$O/bindings-$s.json" || { log "a forbidden binding type is present, or the bindings.py output is not a real read ($s): STOP"; exit 35; }
   cfapi "workers/dispatch/namespaces/wp-wfp/scripts/site-$s/bindings" > "$B" || { log "CHECK: the bindings of $s cannot be read from the API: STOP"; exit 46; }
   bindings_read_ok "$B" || { log "CHECK: the bindings reply of $s is not a real one (no result array, or no SPIKE_TOKEN once): absence proves nothing: STOP"; exit 46; }
