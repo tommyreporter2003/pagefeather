@@ -7,6 +7,9 @@
 //   (2) every `await bootPromise` / `bootPromise ??=` in the engine lies in such a block, in the page path, or on a runCron line, so a
 //       NEW route written in another shape is not skipped;
 //   (3) the page path ends the request (the end before the response, and the backstop in its finally), and cron.mjs ends its leg.
+import { createHash } from 'node:crypto';
+import { createPacks, endPackRequest } from '../index/packs.mjs';
+import { createFetchBudget, createRemotePacks } from '../remote-packs.mjs';
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,15 +43,15 @@ export function violations(src) {
 		if (!/bootPromise/.test(b.text) || /runCron\(/.test(b.text)) continue;
 		checked++;
 		covered.push(b);
-		if (!/endPackRequest\(packs\)/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
+		if (!/endPackRequest\(packs, runEpochAtStart, runEpoch\);/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
 	}
 	const page = src.indexOf(PAGE_BOOT);
 	if (page < 0) bad.push('the page path boot lines moved: update PAGE_BOOT in this test');
 	else {
 		const tail = src.slice(page);
-		if ((tail.match(/endPackRequest\(packs\)/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
+		if ((tail.match(/endPackRequest\(packs, runEpochAtStart, runEpoch\);/g) || []).length < 2) bad.push('the page path has fewer than 2 endPackRequest(packs) calls (the end before the response, the backstop in its finally)');
 	}
-	if (!/endPackRequest\(x\.packs\)/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
+	if (!/endPackRequest\(x\.packs, runEpochAtStart, x\.runEpoch\(\)\);/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
 	// (2) every boot use is in a checked block, the page path, or a runCron line.
 	const useRe = /await bootPromise|bootPromise \?\?=|(?<!function )\bboot\(origin\)/g;
 	let u;
@@ -72,8 +75,8 @@ test('the gate goes red when one route loses its end (a mutant, in the text)', (
 	const src = engineSrc();
 	const at = src.indexOf("if (url.pathname === '/_peak') {");
 	assert.ok(at > 0);
-	const stop = src.indexOf('endPackRequest(packs);', at);
-	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs);'.length);
+	const stop = src.indexOf('endPackRequest(packs, runEpochAtStart, runEpoch);', at);
+	const mutant = src.slice(0, stop) + src.slice(stop + 'endPackRequest(packs, runEpochAtStart, runEpoch);'.length);
 	const r = violations(mutant);
 	assert.deepEqual(r.bad, ['route /_peak uses bootPromise and never calls endPackRequest(packs)']);
 });
@@ -83,6 +86,30 @@ test('the gate goes red on a new route in another shape and on a cron without it
 	const fresh = src.replace("if (url.pathname === '/_trace') {", "if (url.pathname === '/_new') {\n\t\t\tconst { php } = await bootPromise;\n\t\t\treturn new Response('x');\n\t\t}\n\t\tif (url.pathname === '/_trace') {");
 	assert.notEqual(fresh, src);
 	assert.deepEqual(violations(fresh).bad, ['route /_new uses bootPromise and never calls endPackRequest(packs)']);
-	const noCron = src.replace('endPackRequest(x.packs)', 'void 0');
+	const noCron = src.replace('endPackRequest(x.packs, runEpochAtStart, x.runEpoch());', 'void 0;');
 	assert.deepEqual(violations(noCron).bad, ['cron.mjs does not call endPackRequest(x.packs)']);
+});
+
+
+test('an abandoned run cannot end the next run’s pack fetch', async () => {
+	const packs = createPacks();
+	const bytes = new Uint8Array([1, 2, 3]);
+	const sha256 = createHash('sha256').update(bytes).digest('hex');
+	let deliver;
+	packs.fetchBudget = createFetchBudget();
+	packs.remotePacks = createRemotePacks({
+		index: { id: 'epoch', packs: [{ name: 'pack.zip', bytes: bytes.length, sha256 }], files: { entry: [0, 3] } },
+		stats: {}, budget: packs.fetchBudget, ahead: 0,
+		fetchPack: () => new Promise((resolve) => { deliver = resolve; }),
+		parse: (data) => [{ name: 'entry', data: () => data }],
+	});
+	const pending = packs.remotePacks.open('entry');
+	endPackRequest(packs, 0, 1);
+	deliver(bytes);
+	await pending;
+	assert.deepEqual(packs.remotePacks.data('entry'), bytes);
+	assert.equal(packs.fetchBudget.n, 1);
+	endPackRequest(packs, 1, 1);
+	assert.equal(packs.remotePacks.data('entry'), null);
+	assert.equal(packs.fetchBudget.n, 0);
 });
