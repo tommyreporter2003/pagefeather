@@ -1108,6 +1108,7 @@ jobs:
           python3 -I tests/harness-guard-coverage-test.py
           deploy/wfp/tests/tf-init-remove-test.sh
           deploy/wfp/tests/list-unreadable-test.sh
+          python3 -I deploy/wfp/tests/subdomain-test.py
           deploy/wfp/tests/down-select-test.sh
           deploy/wfp/tests/kv-output-test.sh
           deploy/tests/tf-init-test.sh
