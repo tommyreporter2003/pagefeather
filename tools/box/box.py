@@ -28,7 +28,7 @@ the Vultr API and the instance metadata for the box's whole life).
 
 Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is checked against the user-data and the job) and BOX_PUBLIC_KEYS (names of
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
-bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
+bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
 import base64, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -583,6 +583,12 @@ def main(argv):
         if creds2 and not late:
             print("--creds2 needs --creds-late (the second release comes after build-done and creds-read)", file=sys.stderr); return 2
         tune = {}
+        bt = os.environ.get("BOX_BUILD_TIMEOUT_S")
+        if bt is not None:
+            if not re.fullmatch(r"[0-9]{1,5}", bt) or not 60 <= int(bt) <= 21600:
+                print("BOX_BUILD_TIMEOUT_S must be from 60 to 21600 seconds: refused, nothing created", file=sys.stderr)
+                return 2
+            tune["build_timeout_s"] = int(bt)
         if creds2 and os.environ.get("BOX_JOB_TIMEOUT_S") is not None:
             jt = os.environ["BOX_JOB_TIMEOUT_S"]
             if not jt.isdigit() or int(jt) < 60:
@@ -590,7 +596,7 @@ def main(argv):
             tune["job_timeout_s"] = int(jt)
         life = creds2_life(dict(DEFAULT_TUNE, **tune)) if creds2 else 0
         if creds2 and life > MAX_URL_LIFE_S:
-            print("the creds2 url life is %d s, past the 12 h cap (%d s): lower BOX_JOB_TIMEOUT_S; refused, nothing created" % (life, MAX_URL_LIFE_S), file=sys.stderr); return 2
+            print("the creds2 url life is %d s, past the 12 h cap (%d s): lower BOX_BUILD_TIMEOUT_S or BOX_JOB_TIMEOUT_S; refused, nothing created" % (life, MAX_URL_LIFE_S), file=sys.stderr); return 2
         exp = 6 * 86400 - 60
         why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)
         if why:
@@ -603,7 +609,7 @@ def main(argv):
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
         # the creds object has a key no other run shares, and its GET url outlives the build limit, the creds poll and a margin, not 6 days
         creds_name = "creds-%s.env" % _secrets.token_hex(8)
-        get = st.presign("GET", "%s/%s" % (key, creds_name), 7200 + 3600 + 1800) if want_creds else None
+        get = st.presign("GET", "%s/%s" % (key, creds_name), tune.get("build_timeout_s", DEFAULT_TUNE["build_timeout_s"]) + 3600 + 1800) if want_creds else None
         c2 = creds2_name = None
         if creds2:
             creds2_name = "creds2-%s.env" % _secrets.token_hex(8)  # a key no other run shares; the urls live `life` seconds, not 6 days

@@ -650,7 +650,7 @@ check("N13 fetch: a BOX_OUTPUTS token that is not a plain name is refused (exit 
 # limits (never 6 days), refuses a life past the 12 h cap, needs --creds-late, and checks BOX_CREDS2_FILE values against the user-data and the job.
 def create2(n, extra=(), env=None, job="job.sh"):
     os.environ.update(BOX_STATE_DIR=MD + "/c2s%d" % n, BOX_OUTPUTS="summary.txt")
-    for _k in ("BOX_JOB_TIMEOUT_S", "BOX_CREDS2_FILE", "BOX_CREDS_FILE", "BOX_PUBLIC_KEYS"): os.environ.pop(_k, None)
+    for _k in ("BOX_JOB_TIMEOUT_S", "BOX_BUILD_TIMEOUT_S", "BOX_CREDS2_FILE", "BOX_CREDS_FILE", "BOX_PUBLIC_KEYS"): os.environ.pop(_k, None)
     os.environ.update(env or {})
     MV.posted = {}
     err = io.StringIO()
@@ -674,6 +674,14 @@ _dl = _re2.search(r"echo (\d{10}) > /root/creds2\.d/deadline", ud_)
 check("creds2 main: the box gets an absolute deadline epoch: the url life less a minute from now (TM 8)", bool(_dl) and 23300 < int(_dl.group(1)) - time.time() <= 23400 - 60 + 5, True)
 rc_, err_, ud_ = create2(2, ["--creds-late", "--untrusted", MD + "/build.sh", "--creds2"], env={"BOX_JOB_TIMEOUT_S": "3600"})
 check("creds2 main: BOX_JOB_TIMEOUT_S sets the job limit and the url life follows (16200)", (rc_, "timeout -k 30 3600" in ud_, url_expiry(ud_, json.load(open(MD + "/c2s2/ids.json"))["creds2_name"])), (0, True, "16200"))
+rc_, err_, ud_ = create2(9, LATE2, env={"BOX_BUILD_TIMEOUT_S": "9000"})
+check("#1897: the build limit reaches user-data and extends the creds2 URL life",
+      (rc_, "timeout -k 30 9000 runuser" in ud_, url_expiry(ud_, "/wants-creds2?"),
+       url_expiry(ud_, json.load(open(MD + "/c2s9/ids.json"))["creds_name"])), (0, True, "25200", "14400"))
+rc_, err_, ud_ = create2(10, LATE2, env={"BOX_BUILD_TIMEOUT_S": "59"})
+check("#1897: a build limit below 60 seconds stops create", (rc_, MV.posted), (2, {}))
+rc_, err_, ud_ = create2(11, LATE2, env={"BOX_BUILD_TIMEOUT_S": "21601"})
+check("#1897: a build limit above six hours stops create", (rc_, MV.posted), (2, {}))
 rc_, err_, ud_ = create2(3, LATE2, env={"BOX_JOB_TIMEOUT_S": "40000"})
 check("creds2 main: a url life past the 12 h cap is REFUSED (exit 2), nothing created (TM 7)", (rc_, MV.posted, "12" in err_), (2, {}, True))
 rc_, err_, ud_ = create2(4, ["--creds2"])
@@ -1231,6 +1239,7 @@ MUTANTS = (
     ("C2-life-puts", "the creds2 marker urls live 6 days", '(key, m), life) for m in CREDS2_MARKERS}', '(key, m), exp) for m in CREDS2_MARKERS}'),
     ("C2-cap", "no 12 h cap", 'if creds2 and life > MAX_URL_LIFE_S:', 'if False:'),
     ("D-final-head", "destroy accepts a final HEAD 503", 'before in states and after == 404', 'before in states and after in (404, 503)'),
+    ("B-build-tune", "BOX_BUILD_TIMEOUT_S is ignored", 'tune["build_timeout_s"] = int(bt)', 'pass'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
     ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
