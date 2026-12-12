@@ -16,6 +16,7 @@ bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
 T=$(mktemp -d "${TMPDIR:-/tmp}/s2beh.XXXXXX"); trap 'rm -rf "$T"' EXIT
 extract() { sed -n "/# BEGIN $2/,/# END $2/p" "$1"; }
 
+
 cat > "$T/mk.py" <<'PYEOF'
 import io, sys, tarfile
 out, kind = sys.argv[1:3]
@@ -739,9 +740,25 @@ suite_base() {  # the tarball, dereference, zip and packs checks (the head of th
   for k in "good 0" "edge-1mib 0" "big-site 24" "big-opcache 24" "no-site 24" "no-opcache 24" "no-dir 25" "no-oc 25" "no-st 25"; do set -- $k
     got=$(run_packs "$D" "$1"); [ "$got" = "$2" ] || echo "FAIL packs_check $1: want $2 got $got"; done
 }
+suite_vantage() {
+  local vantage out
+  # Mutant workers copy the control fixtures. Start with an empty output directory.
+  out=$(mktemp -d "$T/vantage.XXXXXX") || { echo "FAIL cannot create a vantage fixture directory"; return; }
+  vantage=$(
+    BOX_REGION=ewr BOX_PLAN=vhf-8c-32gb TIER=b kat="fixture" O=$out bash -c '
+      set -u
+      eval "$(sed -n "/^echo \"vantage:/p" "$1")"
+      cat "$O/conditions.txt"
+    ' s2 "$D/pc1202-s2-job.sh"
+  )
+  case "$vantage" in
+    "vantage: Vultr ewr box (plan vhf-8c-32gb), tier b only;"*) : ;;
+    *) echo "FAIL vantage records the box region and plan" ;;
+  esac
+}
 suite() {  # suite <dir>: prints a FAIL line per check that does not hold; S2_GROUPS names the groups to run (default: all, in this order)
   local D=$1 g
-  for g in ${S2_GROUPS:-base bid a sweep cb vc tf ck ps st dg clock}; do
+  for g in ${S2_GROUPS:-base bid a sweep cb vc tf ck ps st dg clock vantage}; do
     if [ "$g" = base ]; then suite_base "$D"; else "suite_$g"; fi
   done
 }
@@ -777,6 +794,7 @@ case $NJ in ''|*[!0-9]*|0) NJ=2 ;; esac
 RES="$T/res"; mkdir -p "$RES"; midx=0; mdone=0; mpid=()
 mutant_groups() {  # mutant_groups <name>: the first group of checks that sees the mutant (measured with S2_CALIB=1 on every mutant and every group, 2026-12-07)
   case $1 in
+    V-hardcoded-vantage) echo vantage ;;
     B4-old-pipe-lines) echo base ;;
     B4-zip-old-pipe) echo base ;;
     B4-no-lister-exit) echo base ;;
@@ -980,7 +998,7 @@ mutant_work() {  # mutant_work <name> <script> <old> <new> <idx>   (old = "--blo
   if [ -z "${kind:-}" ]; then
     local res g hits="" hint=""
     if [ -n "${S2_CALIB:-}" ]; then   # calibration: which groups see this mutant (the table in mutant_groups, above, comes from this)
-      for g in base bid a sweep cb vc tf ck ps st dg clock; do [ -z "$(S2_GROUPS=$g suite "$m")" ] || hits="$hits $g"; done
+      for g in base bid a sweep cb vc tf ck ps st dg clock vantage; do [ -z "$(S2_GROUPS=$g suite "$m")" ] || hits="$hits $g"; done
       printf '%s\n%s\n' ok "CALIB $n:${hits:- NONE}" > "$RES/$id.tmp" && mv "$RES/$id.tmp" "$RES/$id"; rm -rf "$T2"; return
     fi
     # Only the group of checks that covers the guard this mutant removes is run (#1847); if that group does not see it (a stale table), the
@@ -1009,6 +1027,7 @@ mutant_flush() {  # wait for every worker, then report each mutant in listed ord
   echo "  (ran $midx mutants, at most $NJ at a time)"
 }
 J=pc1202-s2-job.sh; U=pc1202-s2-untrusted.sh
+mutant V-hardcoded-vantage $J 'Vultr ${BOX_REGION:-unrecorded} box (plan ${BOX_PLAN:-unrecorded})' 'Vultr lax box'
 mutant B4-old-pipe-lines   $J --block:tgzcheck "$T/old-tgz.sh"
 mutant B4-zip-old-pipe     $U --block:zipcheck "$T/old-zip.sh"
 mutant B4-no-lister-exit   $J '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || { echo "CHECK: build tarball cannot be listed"; return 30; }' '  tar -tzf "$tgz" > "$L" 2> "$w/tar.err" || true'
