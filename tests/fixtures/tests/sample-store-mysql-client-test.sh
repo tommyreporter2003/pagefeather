@@ -28,7 +28,7 @@ probe=""; for a in "$@"; do [ "$a" != "SELECT 1" ] || probe=1; done
 if [ -n "$probe" ]; then   # the connection check: no statements, a stdout of 1, or the real client's TLS refusal
   echo x >> "$FAKE_OUT/probe-calls"; cp "$FAKE_OUT/argv" "$FAKE_OUT/probe-argv"
   [ -z "${FAKE_PROBE_RC:-}" ] || { echo "ERROR 2026 (HY000): SSL connection error" >&2; exit "$FAKE_PROBE_RC"; }
-  echo 1; exit 0
+  echo "${FAKE_PROBE_OUTPUT:-1}"; exit 0
 fi
 cat > "$FAKE_OUT/stdin"
 if grep -q "impchk_" "$FAKE_OUT/stdin"; then   # the DDL dry run (#1795): kept apart, so the load counts stay as they were
@@ -215,6 +215,8 @@ start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_RC=1 run_load; 
 check "connection check fails: the load fails" "$rc" 1
 check "connection check fails: 0 requests reached the site, so /_ocversions is untouched" "$(nreq)" 0
 check "connection check fails: the load statements never ran" "$(mysql_calls):$(probes)" "0:1"
+start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_OUTPUT=2 run_load; rc=$?
+check "a successful probe with the wrong answer refuses before any request" "$rc:$(nreq):$(mysql_calls):$(probes)" "1:0:0:1"
 check "connection check fails: the site is still versioned (table true, 15 triggers)" "$(state_)" "True 15"
 check "connection check fails: the message says nothing was changed, and does not claim a drop" "$(grep -c 'NOTHING was changed' "$T/load.out"):$(grep -c -e 'were dropped' -e 'EMPTY or PARTIAL' "$T/load.out")" "1:0"
 # the remove answers ok but a trigger is left (table false): not read back, the client never runs
