@@ -463,7 +463,12 @@ run_fin() {  # run_fin <dir> <ok|norav> <job exit code>: the REAL finalize funct
     printf 'import sys\nsys.exit(0)\n' > "$w/s/scan.py"; cp "$w/s/scan.py" "$w/s/redact.py"
     printf 'x\n' > "$w/vals.extra"; printf 'CLOUDFLARE_API_TOKEN=tok-zq9\n' > "$w/creds.env"; printf 'a job log line\n' > "$w/job.raw"; [ "$2" != norav ] || rm -f "$w/job.raw"
     { echo 'set -euo pipefail'; echo "RT=$w; OUT=$w/out; O=$w/stage; RAW=$w/job.raw; S=$w/s; SITE_A=pc1202a; ADDED=''"; echo 'log() { :; }; tf_final() { return 0; }'
-      extract "$1/pc1202-s2-job.sh" stoptrap; sed -n '/^finalize() {/,/^}/p' "$1/pc1202-s2-job.sh"; echo 'trap finalize EXIT'; echo "exit $3"; } > "$w/s.sh"
+      extract "$1/pc1202-s2-job.sh" stoptrap
+      sed -n '/^finalize() {/,/^}/p' "$1/pc1202-s2-job.sh" |
+        if [ "$2" = handled ]; then
+          awk '/^  FSTEP=copy_log/ { print "  local probe; probe=$(false; printf ok)" } { print }'
+        else cat; fi
+      echo 'trap finalize EXIT'; echo "exit $3"; } > "$w/s.sh"
     ( cd "$w" && bash "$w/s.sh" > /dev/null 2>&1 ) || rc=$?
     echo "rc=$rc tgz=$([ -s "$w/out/out.tgz" ] && echo yes || echo no) $(cat "$w/out/STOP.txt" 2> /dev/null || echo none)" )
 }
@@ -505,6 +510,7 @@ suite_st() {  # #1852: an exit before finalize, a set -e death in the main flow 
   g=$(run_st "$D" 'eval "ls /nonexistent/$(printf "a%.0s" $(seq 400))" > /dev/null 2>&1'); [ "${#g}" -le 330 ] || echo "FAIL stoptrap: the note is not cut to 300 characters (${#g})"
   g=$(run_st "$D" 'eval "$(printf "ls /nonexistent/\001x")" > /dev/null 2>&1'); [ -z "$(printf %s "${g#rc=* }" | LC_ALL=C tr -d '[:print:]')" ] || echo "FAIL stoptrap: a non-printable character reached STOP.txt"
   g=$(run_fin "$D" ok 0);    [ "$g" = "rc=0 tgz=yes none" ] || echo "FAIL finalize: a good job: got '$g'"
+  g=$(run_fin "$D" handled 0); [ "$g" = "rc=0 tgz=yes none" ] || echo "FAIL finalize: a handled substitution left STOP.txt after a good ship: got '$g'"
   g=$(run_fin "$D" ok 5);    [ "$g" = "rc=5 tgz=yes none" ] || echo "FAIL finalize: a non-zero job rc after a good ship is not a stop (no STOP.txt): got '$g'"
   g=$(run_fin "$D" norav 0)
   [ "$g" = "rc=1 tgz=no STOPPED: exit 1 in finalize step copy_log" ] || echo "FAIL finalize: a set -e death INSIDE finalize must ship STOP.txt with the step label: got '$g'"
@@ -794,6 +800,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     F1-subshell-call) echo ps ;;
     ST-no-err-record) echo st ;;
     ST-no-early-trap) echo st ;;
+    ST-stray-stop) echo st ;;
     ST-finalize-no-step) echo st ;;
     ST-finalize-phase-unset) echo st ;;
     ST-stop-on-zero) echo st ;;
@@ -1025,6 +1032,7 @@ mutant L-conditions-host    $J 'no triggers: $A_HOST_LABEL has none)' 'no trigge
 mutant F1-subshell-call     $J 'read_a_inputs "$TIER" "$RT" > "$RT/ainputs.msg" || { log "CHECK: $(cat "$RT/ainputs.msg"): STOP"; exit 21; }' 'aimsg=$(read_a_inputs "$TIER" "$RT") || { log "CHECK: $aimsg: STOP"; exit 21; }'
 mutant ST-no-err-record     $J "printf '%s\\t%s\\t%s\\n' \"\$1\" \"\$2\" \"\$3\" > \"\$ERRREC\"" "printf '%s\\t%s\\t%s\\n' \"\$1\" \"\$2\" \"\$3\" > /dev/null"
 mutant ST-no-early-trap     $J $'}\ntrap stop_on_exit EXIT\n# END stoptrap' $'}\n# END stoptrap'
+mutant ST-stray-stop $J '  rm -f "$OUT/STOP.txt"' '  :'
 mutant ST-finalize-no-step   $J 'FSTEP=copy_log; cp' 'cp'
 mutant ST-finalize-phase-unset $J 'trap - EXIT; STOP_PHASE=finalize;' 'trap - EXIT; STOP_PHASE=main;'
 mutant ST-stop-on-zero      $J 'if [ "$rc" != 0 ]; then stop_write' 'if true; then stop_write'

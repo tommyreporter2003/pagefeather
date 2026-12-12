@@ -29,10 +29,13 @@ exec >> "$RAW" 2>&1
 log() { echo "$(date -u +%FT%TZ) $*"; }
 # BEGIN stoptrap
 # #1852: an exit before the finalize trap, or a set -e death inside finalize, shipped nothing, so the cause was invisible (box.log holds nothing of this job). Only SOURCE TEXT and exit
-# codes leave the box here: BASH_COMMAND is the command as written (a variable is named, never expanded), non-printable characters become ?, and the line is cut to 300 characters.
+# codes leave the box here. BASH_COMMAND can contain evaluated text from eval or a sourced file.
+# Before finalize, source only validated credentials or scripts from the root-owned checkout.
+# Non-printable characters become ?, and the line is cut to 300 characters.
 # No job-log line is shipped (its tail can carry untrusted tar entry text and values). The ERR trap RECORDS the last failing command to a root-owned file under $RT. Before finalize the
 # EXIT trap writes STOP.txt, only for a non-zero exit with no STOP.txt yet, so a failure that a caller handled (|| list, if) can never put a stray STOP.txt in a good run. Inside finalize
-# (an EXIT trap cannot set a second EXIT trap, so there is none) the ERR trap writes it at once: there a failure that fires ERR is a death.
+# (an EXIT trap cannot set a second EXIT trap, so there is none) the ERR trap records the step at once.
+# A handled failure can also fire ERR. Remove that record after the archive ships.
 set -E
 STOP_PHASE=main; FSTEP=start; ERRREC=$RT/err.last
 stop_write() {  # stop_write <rc> [fallback text]: STOP.txt from the last recorded failure when its rc is this rc, else the fallback; never over an existing STOP.txt
@@ -176,7 +179,9 @@ finalize() {
   FSTEP=tar_scan; if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
   FSTEP=stop_write; if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
   FSTEP=ship; for f in "$x"/*; do [ -f "$f" ] && [ ! -L "$f" ] && mv "$f" "$OUT/"; done; rm -rf "$x"; find "$O" -mindepth 1 -delete
-  mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; log "finalize ok"; exit "$rc"
+  mv "$RT/out.tgz.tmp" "$OUT/out.tgz"
+  rm -f "$OUT/STOP.txt"
+  log "finalize ok"; exit "$rc"
 }
 trap finalize EXIT
 
