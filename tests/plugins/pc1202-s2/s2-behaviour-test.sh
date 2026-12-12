@@ -172,8 +172,23 @@ run_fetch() {  # run_fetch <dir> <log text or NOFILE>: the status of the REAL fe
   ( set -uo pipefail; rm -f "$T/fl.log"; [ "$2" = NOFILE ] || printf '%b' "$2" > "$T/fl.log"; eval "$(extract "$1/pc1202-s2-job.sh" fetchcheck)"; fetch_absent_ok "$T/fl.log"; echo $? )
 }
 run_cb() {  # run_cb <dir> <cfapi reply text, or FAIL> <bindings.py output text>: the exit status of the REAL check_bindings under the job's own set -euo pipefail, with its three outside calls stubbed (cfapi, bindings.py, the clock of the log)
-  ( set -euo pipefail; R=$T/cb; rm -rf "$R"; mkdir -p "$R/deploy/wfp" "$R/o" "$R/rt"; cd "$R"; O=$R/o; RT=$R/rt; SITE=pc1202b; KV_ID=k; APP=$SPK
-    printf 'import sys\nprint(open(sys.argv[0].replace("deploy/wfp/bindings.py", "bpy.out")).read())\n' > deploy/wfp/bindings.py; printf '%s' "$3" > bpy.out; printf '%s' "$2" > reply.json
+  ( set -euo pipefail; R=$T/cb; rm -rf "$R"; mkdir -p "$R/deploy/wfp" "$R/o" "$R/rt"; cd "$R"; O=$R/o; RT=$R/rt; SITE=pc1202b; TIER=${4:-b}; KV_ID=k; APP=$SPK
+    if [ "$TIER" = a ]; then SITE=pc1202a; fi
+    printf '%s\n' "$SITE${5:+=$5}" > want-arg
+    cat > deploy/wfp/bindings.py <<'PYEOF'
+import sys
+from pathlib import Path
+if sys.argv[1:] != [Path("want-arg").read_text().strip()]:
+    sys.exit(1)
+print(Path("bpy.out").read_text())
+PYEOF
+    printf '%s' "$3" > bpy.out; printf '%s' "$2" > reply.json
+    local fixture_hd=${5-}
+    tf_out() {
+      [ "$1:$2" = pc1202a:hyperdrive_id ] || return 1
+      [ "${HD_READ_FAIL:-0}" != 1 ] || return 1
+      printf '%s\n' "$fixture_hd"
+    }
     log() { :; }; cfapi() { [ "$(cat reply.json)" != FAIL ] || return 22; cat reply.json; }
     eval "$(extract "$1/pc1202-s2-job.sh" httpallow)"; eval "$(extract "$1/pc1202-s2-job.sh" bindread)"; eval "$(extract "$1/pc1202-s2-job.sh" checkbind)"
     rc=0; ( check_bindings ) > /dev/null 2>&1 || rc=$?; echo "$rc" )
@@ -615,6 +630,9 @@ suite_cb() {  # check_bindings itself (s2f-b STOP: a `local B=...$s` on the line
   g=$(run_cb "$D" "{\"result\":[$sp,{\"name\":\"MAIL_FROM\",\"type\":\"plain_text\",\"text\":\"a@b.c\"}]}" "$bp");       [ "$g" = 37 ] || echo "FAIL check_bindings: MAIL_FROM set: want 37 got $g"
   g=$(run_cb "$D" "{\"result\":[$sp]}" "${bp%]*}, \"browser B\"${nl}]}}}");                                                     [ "$g" = 35 ] || echo "FAIL check_bindings: a browser binding: want 35 got $g"
   g=$(run_cb "$D" '{}' "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: an empty reply: want 46 got $g"
+  local recorded=0123456789abcdef0123456789abcdef
+  g=$(run_cb "$D" "{\"result\":[$sp]}" "$bp" a "$recorded"); [ "$g" = 0 ] || echo "FAIL check_bindings: kind a must pass the recorded Hyperdrive ID (got $g)"
+  g=$(HD_READ_FAIL=1 run_cb "$D" "{\"result\":[$sp]}" "$bp" a); [ "$g" = 34 ] || echo "FAIL check_bindings: unreadable kind a state must stop (got $g)"
   g=$(run_cb "$D" FAIL "$bp");                                                                                                  [ "$g" = 46 ] || echo "FAIL check_bindings: the API read fails: want 46 got $g"
 }
 
@@ -860,6 +878,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     F-control-dropped) echo sweep ;;
     FA-fetch-unchecked) echo sweep ;;
     FA-real-log-unchecked) echo sweep ;;
+    CB-no-recorded-hyperdrive) echo cb ;;
     CB-local-unbound) echo cb ;;
     CB-http-unchecked) echo cb ;;
     CB-mail-unchecked) echo cb ;;
@@ -1094,6 +1113,7 @@ mutant F-no-vectorize         $J '"(browser|ai|queue|analytics_engine|vectorize)
 mutant F-control-dropped      $J "PHP_RUNTIME\"' \"\$1\" || return 1" "PHP_RUNTIME\"' \"\$1\" || true"
 mutant FA-fetch-unchecked     $J "if grep -q 'fetch.sh' \"\$1\"; then return 1; fi" ':'
 mutant FA-real-log-unchecked  $J "grep -Eq '^site [A-Za-z0-9_-]+: ' \"\$1\" 2> /dev/null || return 2" ':'
+mutant CB-no-recorded-hyperdrive $J 'deploy/wfp/bindings.py "$binding_site"' 'deploy/wfp/bindings.py "$s"'
 mutant CB-local-unbound       $J '  local s=$SITE hdef B   #' '  local s=$SITE hdef B=$RT/bindings-api-$s.json   #'
 mutant CB-http-unchecked      $J 'is neither absent nor exactly the default list: STOP"; exit 36; }' 'is neither absent nor exactly the default list: STOP"; }'
 mutant CB-mail-unchecked      $J 'log "CHECK: MAIL_FROM is set on $s"; exit 37; }' 'log "CHECK: MAIL_FROM is set on $s"; }'
