@@ -231,6 +231,19 @@ run_prep() {  # run_prep <dir> <code>: the REAL laptop functions (aprep block of
     cd "$T/pf"; RT=$T/rt; mkdir -p "$RT"; chmod 700 "$RT"; A_PREP_SOURCE_ONLY=1
     A_MYSQL_ENV=$T/my.env; A_URL=https://wp-pc1202a.sub.workers.dev; A_SPIKE_TOKEN_FILE=$T/tok; A_PREP_OUT=${PREP_OUT:-$T/out/rec.json}
     PATH="$T/sh:$PATH"; export SH_LOG SH_DIR
+    mkdir -p deploy/wfp
+    cat > deploy/wfp/lib.sh <<'SH'
+tfr() {
+  [ "${WFP_STATE:-}" = r2 ] || return 1
+  case "$*" in
+    "site workspace select pc1202a") return 0 ;;
+    "site output -raw spike_token")
+      [ "${PREP_STATE_MISSING:-0}" = 0 ] && printf 'fixture-operator-token\n' ;;
+    *) return 1 ;;
+  esac
+}
+tfr_init() { [ "${WFP_STATE:-}" = r2 ] && [ "$*" = "site -input=false" ]; }
+SH
     . "$1/pc1202-s2-a-prep.sh" 2>/dev/null; rc=0; eval "$2" || rc=$?; echo "$rc" )
 }
 fresh() { rm -rf "$T/rt" "$T/o" "$T/shd" "$T/out" "$T/repo"; mkdir -p "$T/shd" "$T/out"; SH_LOG=$T/shd/log; SH_DIR=$T/shd; : > "$SH_LOG"; [ -z "${1:-}" ] || echo "$1" > "$SH_DIR/ocv"
@@ -310,6 +323,9 @@ suite_a() {  # the kind a checks: the BOX reads only; the LAPTOP prep does the d
   grep -q 'UPDATE `wp_users`' "$T/shd/stdin.sql" || echo "FAIL a_prep: the identity UPDATE was not sent on stdin"
   grep -q 'op=install' "$T/shd/log" && echo "FAIL a_prep: a complete versions table was reinstalled"
   grep -q '/_build' "$T/shd/log" && echo "FAIL a_prep: the token was sent to /_build, which kind a passes to PHP (B5)"
+  fresh ok; got=$(PREP_STATE_MISSING=1 run_prep "$D" a_prep)
+  [ "$got" = 71 ] && [ ! -e "$T/out/rec.json" ] && ! grep -q . "$T/shd/log" ||
+    echo "FAIL a_prep: unreadable R2 state must stop before database or site actions (rc $got)"
   fresh none;    got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" && grep -q '"versions_table": "installed"' "$T/out/rec.json" || echo "FAIL a_prep: a missing versions table is not installed and recorded (rc $got)"
   fresh two;     got=$(run_prep "$D" a_prep); [ "$got" = 0 ] && grep -q 'op=install' "$T/shd/log" || echo "FAIL a_prep: complete with 2 triggers was accepted without an install (rc $got)"
   fresh none;    got=$(OCV_INSTALL=partial run_prep "$D" a_prep); [ "$got" = 52 ] || echo "FAIL a_prep: install leaves 2 triggers: want 52 got $got"
@@ -762,6 +778,7 @@ mutant_groups() {  # mutant_groups <name>: the first group of checks that sees t
     A-id-login-used) echo a ;;
     A-rows-untagged) echo a ;;
     A-rows-empty-ok) echo a ;;
+    AP-local-state) echo a ;;
     P-orders-unchecked) echo a ;;
     P-products-unchecked) echo a ;;
     P-prefix-unchecked) echo a ;;
@@ -992,6 +1009,7 @@ mutant A-id-mode            $J 'os.O_TRUNC, 0o600)' 'os.O_TRUNC, 0o644)'
 mutant A-id-login-used      $J '"login_used": False' '"login_used": True'
 mutant A-rows-untagged      $J 'for r in rows: r["load_path"]=sys.argv[2]' 'for r in rows: pass'
 mutant A-rows-empty-ok      $J 'assert rows and all(' 'assert all('
+mutant AP-local-state pc1202-s2-a-prep.sh 'a_state_ready 2>/dev/null || {' 'true || {'
 mutant P-orders-unchecked   $P '[ "$ORDERS" = "$WANT_ORDERS" ]' 'true'
 mutant P-products-unchecked $P '[ "$PRODUCTS" = "$WANT_PRODUCTS" ]' 'true'
 mutant P-prefix-unchecked   $P '[[ $PRE_A =~ ^[A-Za-z0-9_]{1,40}$ ]]' 'true'
