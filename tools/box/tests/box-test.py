@@ -854,7 +854,7 @@ _fin_job = _job_text if "_job_text" in globals() else open(os.path.join(HERE, ".
 _fin = job_finalize(_fin_job)
 # #2034/#2035: finalize reads pfjob's work dir through pfjob_file, so the harness carries the REAL helper line and a HOMEJ of its own
 _pfjob_file = next(l_ for l_ in _fin_job.splitlines() if l_.startswith("pfjob_file() {"))
-def finalize_run(fin_text, steps, token=True, diag=None, members=None):
+def finalize_run(fin_text, steps, token=True, diag=None, members=None, command_shim="", stop_lines=None):
     """Runs fin_text as the EXIT trap of a job under set -euo pipefail whose last act is exit 22. steps: {file name: text}. diag: None, "plain" (a root
     diag file and a pfjob dev-a.log) or "linked" (pfjob's diag is a link to a directory root must not read). members: a list the out.tgz member names go into.
     Returns (rc, listing of /root/out, findings.txt from out.tgz or '')."""
@@ -871,6 +871,7 @@ def finalize_run(fin_text, steps, token=True, diag=None, members=None):
     open(D + "/creds.env", "w").write(("CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7\n" if token else "A=1\n"))  # gitleaks:allow (a planted fake)
     open(D + "/creds2.env", "w").write("")
     h = ("set -euo pipefail\nRT=%s; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=$RT/pfjob; FAILED_STEP=''\n%s: > $RAW; : > $RT/vals.extra\nlog() { echo \"$*\"; }\n%s\n%s\ntrap finalize EXIT\n" % (D, ('export CLOUDFLARE_API_TOKEN=cfzq7fakevalue-zq7; ' if token else ''), _pfjob_file, fin_text))  # gitleaks:allow (a planted fake)
+    h += command_shim + "\n"
     for n_, t_ in steps.items(): h += "printf '%%s\\n' %s > $O/%s\n" % (shlex.quote(t_), n_)
     h += "FAILED_STEP='2 b'; exit 22\n"
     open(D + "/h.sh", "w").write(h)
@@ -882,6 +883,9 @@ def finalize_run(fin_text, steps, token=True, diag=None, members=None):
             for m_ in tf_.getmembers():
                 if m_.name.endswith("findings.txt"): fnd = tf_.extractfile(m_).read().decode("utf-8", "replace")
                 if members is not None and m_.isfile(): members.append((m_.name.lstrip("./"), tf_.extractfile(m_).read().decode("utf-8", "replace")))
+    if stop_lines is not None and "STOP.txt" in out_l:
+        with open(D + "/out/STOP.txt") as stop:
+            stop_lines.extend(stop.read().splitlines())
     return p.returncode, out_l, fnd
 _steps = {"step-01-a.log": "up.sh: bogustool: command not found", "step-02-b.log": "ok line, nothing missing here"}
 _rc, _ls, _fnd = finalize_run(_fin, _steps)
@@ -890,6 +894,24 @@ check("finalize: findings.txt names the tool the first step file lacked (positiv
 _rc, _ls, _ = finalize_run(_fin, _steps, token=False)
 check("finalize: a stage that fails (gather has no CLOUDFLARE_API_TOKEN) leaves STOP.txt and no out.tgz in /root/out, rc 22 or more", (_rc >= 22, _ls), (True, ["STOP.txt"]))
 # #2034/#2035 F1: root's memwatch record and pfjob's ONE fixed file ship in diag/; a pfjob diag that is a link ships neither its files nor a forged memwatch record
+_stops = []
+_rc, _ls, _ = finalize_run(_fin, _steps, stop_lines=_stops,
+    command_shim='mv() { if [ "$1" = "$RT/out.tgz.tmp" ]; then return 1; fi; command mv "$@"; }')
+check("#1986: a failed final move keeps the failing step and ships no archive",
+      (_rc, "out.tgz" in _ls, any("at step 2 b" in line for line in _stops),
+       "STOPPED: the final move of out.tgz failed" in _stops), (22, False, True, True))
+_members = []
+_rc, _ls, _ = finalize_run(_fin, _steps, members=_members,
+    command_shim='cp() { if [ "$1" = "$RAW" ]; then return 1; fi; command cp "$@"; }')
+check("#1986: the archive names a job log that could not be copied",
+      (_rc, "out.tgz" in _ls, "job.log" in dict(_members), "missing job.log" in dict(_members).get("STOP.txt", "")),
+      (22, True, False, True))
+_stops = []
+_rc, _ls, _ = finalize_run(_fin, _steps, stop_lines=_stops,
+    command_shim='mv() { if [ "${1##*/}" = job.log ]; then return 1; fi; command mv "$@"; }')
+check("#1986: the output names an extracted file that could not be moved",
+      (_rc, "out.tgz" in _ls, "job.log" in _ls, "STOPPED: could not move job.log into the output" in _stops),
+      (22, True, False, True))
 _m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="plain", members=_m); _md = dict(_m)
 check("finalize diag: the root memwatch record and pfjob's dev-a.log (as pfjob-dev-a.log) ship in out.tgz, rc 22", (_rc, "out.tgz" in _ls, _md.get("diag/mem.log"), _md.get("diag/pfjob-dev-a.log"), "diag/end.txt" in _md), (22, True, "00:00:01 avail 900\n", "dev line\n", True))
 _m = []; _rc, _ls, _ = finalize_run(_fin, _steps, diag="linked", members=_m); _md = dict(_m)
@@ -1205,6 +1227,8 @@ MUTANTS = (
     ("J-pfjob-link", "root reads a pfjob file through a linked directory (#2035 F1)", 'pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }', 'pfjob_file() { [ -f "$1" ]; }'),
     ("J-fin-bare", "finalize runs under the job's set -e and pipefail again (the bare findings pipeline ends the trap)", "  set +e; set +o pipefail   # finalize must NEVER", "  : # finalize must NEVER"),
     ("J-fin-mv", "the final mv of out.tgz is unchecked", 'if ! mv "$RT/out.tgz.tmp" "$OUT/out.tgz"; then', 'if false; then'),
+    ("J-fin-stop", "the final move overwrites the step name",
+     "the final move of out.tgz failed\\n' >>", "the final move of out.tgz failed\\n' >"),
     ("J-ua-post", "the wpcheck login POST goes out without a User-Agent (Python's default: Cloudflare 1010)", 'headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'),
     ("J-ua-get", "the wpcheck GET goes out without a User-Agent", 'headers={"User-Agent": UA}', 'headers={}'),
     ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
