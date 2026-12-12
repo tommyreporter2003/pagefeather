@@ -215,10 +215,12 @@ start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_RC=1 run_load; 
 check "connection check fails: the load fails" "$rc" 1
 check "connection check fails: 0 requests reached the site, so /_ocversions is untouched" "$(nreq)" 0
 check "connection check fails: the load statements never ran" "$(mysql_calls):$(probes)" "0:1"
-start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_OUTPUT=2 run_load; rc=$?
-check "a successful probe with the wrong answer refuses before any request" "$rc:$(nreq):$(mysql_calls):$(probes)" "1:0:0:1"
 check "connection check fails: the site is still versioned (table true, 15 triggers)" "$(state_)" "True 15"
 check "connection check fails: the message says nothing was changed, and does not claim a drop" "$(grep -c 'NOTHING was changed' "$T/load.out"):$(grep -c -e 'were dropped' -e 'EMPTY or PARTIAL' "$T/load.out")" "1:0"
+
+# A probe that exits successfully must still return 1.
+start_site; login; rm -f "$T/calls" "$T/probe-calls"; FAKE_PROBE_OUTPUT=2 run_load; rc=$?
+check "a successful probe with the wrong answer refuses before any request" "$rc:$(nreq):$(mysql_calls):$(probes)" "1:0:0:1"
 # the remove answers ok but a trigger is left (table false): not read back, the client never runs
 start_site; echo remove-leaves-triggers > "$T/requests.scenario"; login; rm -f "$T/calls" "$T/probe-calls"; run_load; rc=$?
 check "remove leaves triggers (table false): not read back, the load fails and mysql did not load" "$rc:$(mysql_calls):$(grep -c 'VERSIONS REMOVE NOT READ BACK' "$T/load.out")" "1:0:1"
