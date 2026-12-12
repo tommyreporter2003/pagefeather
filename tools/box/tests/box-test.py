@@ -10,7 +10,7 @@ Cases:
   destroy: deletes the instance, then the firewall, and reads both back gone; a firewall still listed FAILS;
   create: asks for no IPv6 address and reads back v6_main_ip; a box that has one FAILS and is destroyed.
 """
-import base64, faulthandler, http.server, json, os, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
+import atexit, base64, faulthandler, http.server, json, os, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse
 # Whole-run watchdog (psa1206, #1807): if ANY step of this test hangs, dump every thread's stack and exit non-zero, so a hang reads as a red
 # check with a stack in the log, never a stuck CI job. The budget is far above a healthy run (the mutation phase runs about 40 copies).
 faulthandler.dump_traceback_later(int(os.environ.get("BOX_TEST_WATCHDOG_S", "5400")), exit=True)
@@ -35,7 +35,13 @@ def check(name, got, want):
             os._exit(1)
 
 import presign, box  # noqa: E402
-TEMPS = []  # every temp dir this test makes; none may outlive it (a creds fixture was left in TMPDIR, 2026-11-23)
+TEMPS = []
+# Keep this run and its children apart from other tests that share TMPDIR.
+if not os.environ.get("BOX_NO_MUTANTS"):
+    suite_tmp = tempfile.TemporaryDirectory(prefix="box-test-")
+    atexit.register(suite_tmp.cleanup)
+    os.environ["TMPDIR"] = tempfile.tempdir = suite_tmp.name
+
 
 # 1. presign: the expected signatures come from botocore 1.44.9, a separate SigV4 implementation, not from this code:
 # generate_presigned_url("get_object", ...) with the same key id, secret and the signing time pinned to 2013-05-24T00:00:00Z.
@@ -322,7 +328,8 @@ def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=st
     open(R + "/cloud/instance/user-data.txt", "w").write(udtext or "")
     if udtext is None: os.remove(R + "/cloud/instance/user-data.txt"); open(R + "/cloud/other.txt", "w").write("X-Amz-Signature=elsewhere\n")  # no user-data file, but a signed url elsewhere: only the read control can catch it
     f = os.path.join(R, "ud.sh"); open(f, "w").write(ud)
-    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(env or {})
+    e = {"PATH": STUBS + ":/usr/bin:/bin", "STUB_LOG": R + "/log", "STUB_HOME": R + "/home", "STUB_ROOT": R + "/root", "STUB_R": R}; e.update(TMPDIR=R + "/tmp")
+    e.update(env or {})
     rc, _o, _e = run_bounded([BASH, f], env=e, limit=limit)
     log = open(R + "/log").read().splitlines() if os.path.exists(R + "/log") else []
     return log, rc, R
@@ -1230,7 +1237,11 @@ if not os.environ.get("BOX_NO_MUTANTS"):
             open(bp, "w").write(new)
             loaded = (hashlib.sha256(src.encode()).hexdigest()[:8], hashlib.sha256(new.encode()).hexdigest()[:8], a not in new)
         _t0 = time.time()
-        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"], env=dict(os.environ, BOX_NO_MUTANTS="1"), limit=900)
+        # A killed mutant cannot run cleanup. Its children use scratch owned by this copy.
+        scratch = os.path.join(root, "tmp")
+        os.mkdir(scratch)
+        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"],
+                                     env=dict(os.environ, BOX_NO_MUTANTS="1", TMPDIR=scratch), limit=900)
         if rc_ == "timeout": red, fails_ = True, ["timeout"]
         else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
         return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))
@@ -1246,6 +1257,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
-check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
+if not os.environ.get("BOX_NO_MUTANTS"):
+    check("cleanup: the suite and its children leave no temp entries",
+          sorted(os.listdir(suite_tmp.name)), [])
+else:
+    check("cleanup: every temp dir this test made is gone", [d for d in TEMPS if os.path.exists(d)], [])
 print("%d failing check(s)" % fails)
 sys.exit(1 if fails else 0)
