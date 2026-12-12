@@ -522,6 +522,11 @@ try:
     check("#2064: a failed read-back is unreadable and destroy fails closed",
           (d.get("creds2_before"), d.get("creds2_after"), d.get("creds2_left"), d["ok"], heads.deleted),
           ({"state": "present", "status": 200}, {"state": "unreadable", "status": 503}, None, False, ["one", "two"]))
+    heads = CredsHeads()
+    d = box.destroy(a2, "i7", "f7", settle_s=0, st=heads, creds2_key="two")
+    check("#2296: an unreadable final HEAD alone makes destroy fail",
+          (d["creds2_before"], d["creds2_after"], d["creds2_left"], d["ok"], heads.deleted),
+          ({"state": "present", "status": 200}, {"state": "unreadable", "status": 503}, None, False, ["two"]))
     unreadable = box.destroy(a2, "i7", "f7", settle_s=0, st=CredsHeads(), creds_key="one")
     check("#2064: an unreadable initial HEAD keeps destroy failed even after a clean read-back", unreadable["ok"], False)
     s2.shutdown()
@@ -1225,6 +1230,7 @@ MUTANTS = (
     ("C2-life", "the creds2 GET url lives 6 days", 'creds2_name), life)', 'creds2_name), exp)'),
     ("C2-life-puts", "the creds2 marker urls live 6 days", '(key, m), life) for m in CREDS2_MARKERS}', '(key, m), exp) for m in CREDS2_MARKERS}'),
     ("C2-cap", "no 12 h cap", 'if creds2 and life > MAX_URL_LIFE_S:', 'if False:'),
+    ("D-final-head", "destroy accepts a final HEAD 503", 'before in states and after == 404', 'before in states and after in (404, 503)'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
     ("C2-late-main", "create takes --creds2 without --creds-late", '        if creds2 and not late:\n            print(', '        if False:\n            print('),
