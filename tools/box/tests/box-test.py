@@ -584,6 +584,8 @@ ud_posted = base64.b64decode(MV.posted.get("user_data", "")).decode()
 check("R2: create writes, checks and removes one canary", ([m for m, _ in MV.result_ops], len({p for _, p in MV.result_ops}), MV.results),
       (["PUT", "HEAD", "DELETE", "HEAD"], 1, set()))
 check("main: create --creds-late builds the LATE user-data (the pfjob wall, the build timeout, the required output)", (rc1, "useradd -m" in ud_posted, "timeout -k 30 7200" in ud_posted, "REQ=( 'summary.txt' )" in ud_posted), (0, True, True, True))
+check("#1898: the region and plan sent to Vultr also reach the job environment",
+      "export BOX_REGION='%s' BOX_PLAN='%s'" % (MV.posted["region"], MV.posted["plan"]) in ud_posted, True)
 ids = json.load(open(MD + "/state/ids.json"))
 check("main: ids.json records late and a unique creds name; the user-data's GET uses that key", (ids["late"], ids["creds_name"].startswith("creds-"), ids["creds_name"] in ud_posted), (True, True, True))
 check("main: the GET url is short-lived (X-Amz-Expires 12600), not 6 days", "X-Amz-Expires=12600" in ud_posted and "X-Amz-Expires=518340" in ud_posted, True)

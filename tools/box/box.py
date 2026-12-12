@@ -156,7 +156,7 @@ def outputs_error(spec, job_text=None):
     return None
 
 
-def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None, creds2=None):
+def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False, untrusted=None, prep=None, outputs=(), tune=None, creds2=None, placement=None):
     """The cloud-init script: mark started, (if get) obtain creds.env, run the job, PUT /root/out/*.
     puts: {name: presigned PUT url} (markers and output files); get: the presigned GET for the creds, or None.
     outputs: names the job MUST leave in /root/out/, each non-empty; an absent or empty one marks FAILED (the job's own exit
@@ -189,6 +189,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "exec > /root/box.log 2>&1",
         "# cloud-init runs user-data with no HOME; a set -u job that reads it would stop (#1405).",
         "export HOME=/root",
+        *(["export BOX_REGION=%s BOX_PLAN=%s" % tuple(map(_sh, placement))] if placement else []),
         "set -m",  # each background job gets its own process group, so a kill reaches its children (ernst N2)
         "declare -A PUT=( %s )" % puts_decl,
         PUT_REQUEST.replace("__PUT_RETRY_S__", _sh(str(t["put_retry_s"]))),
@@ -623,12 +624,14 @@ def main(argv):
             if absent2:
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS2_FILE" % " ".join(absent2), file=sys.stderr)
         secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals + creds2_vals
-        ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs, tune=tune or None, creds2=c2)
+        region = os.environ.get("BOX_REGION", "lax")
+        plan = os.environ.get("BOX_PLAN", "vhf-3c-8gb")
+        ud = build_userdata(job, puts, get, secrets, late=late, untrusted=untrusted, prep=prep, outputs=outs, tune=tune or None, creds2=c2, placement=(region, plan))
         probe_error = results_probe_error(st, key)
         if probe_error:
             print("R2 results key could not pass the write check (%s). Nothing was created." % probe_error, file=sys.stderr)
             return 3
-        r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, os.environ.get("BOX_REGION", "lax"), os.environ.get("BOX_PLAN", "vhf-3c-8gb"))
+        r = create(Vultr(os.environ["VULTR_API_KEY"]), "pfbox-" + run, ud, region, plan)
         r.update(late=late, creds_name=creds_name)
         if creds2:
             r.update(creds2_name=creds2_name, creds2_wait_s=int(DEFAULT_TUNE["creds2_polls"] * DEFAULT_TUNE["creds2_poll_s"]) + 60, creds2_life_s=life)
